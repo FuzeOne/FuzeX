@@ -51,7 +51,8 @@
       {
         "name": "fuzex-figma-bridge",
         "transport": "stdio",
-        "entry": "bridge-server.js"
+        "entry": "bridge-server.js",
+        "toolManifest": "mcp/tools.json"
       },
       {
         "name": "design-frames-service",
@@ -61,7 +62,7 @@
       }
     ],
     "entryServer": "fuzex-figma-bridge",
-    "note": "REAL, not a scaffold \u2014 this repo IS an MCP bridge: a Figma plugin (manifest.json, editorType figma/figjam) talking to a localhost MCP server over bridge-server.js. Outstanding for mcp-maintainer: (1) fuzex-figma-bridge still has no tools.json declaring its surface or `mutates` per tool \u2014 the plugin protocol in code.js handles start-server/stop-server/mcp-request/client-connect/client-disconnect/get-server-status/ping, which is transport, not a tool manifest; (2) mcp-server-config.json hardcodes an absolute Windows cwd (C:/Users/izzyw/source/FuzeX) so the config is not portable to any other machine or to CI. The second server, design-frames-service, DOES declare tools.json with `mutates` per tool (services/design-frames-service/mcp/tools.json) \u2014 added together with the service in the navigable-frames extraction; see services/design-frames-service/docs/EXTRACTION.md."
+    "note": "REAL, not a scaffold \u2014 this repo IS an MCP bridge: a Figma plugin (manifest.json, editorType figma/figjam) talking to a localhost MCP server over bridge-server.js. mcp-maintainer reconciled (PR #124): fuzex-figma-bridge now has mcp/tools.json declaring all 17 tools with `mutates` per tool and is wired via toolManifest. NEEDS PRODUCT/OPERATOR: (1) transport declared as 'stdio' in this manifest but bridge-server.js binds HTTP/SSE on port 3015 \u2014 reconcile the transport field or change the server; (2) full per-param inputSchemas for bridge tools must come from the plugin's actual handlers in code.js \u2014 current schemas are scaffolds with additionalProperties:true; (3) mcp-server-config.json and cursor-mcp-config.json both hardcode absolute Windows cwds (C:/Users/izzyw/source/FuzeX) and are not portable to other machines or CI \u2014 consider relative paths or removing these files from the repo. The second server, design-frames-service, DOES declare tools.json with `mutates` per tool (services/design-frames-service/mcp/tools.json) \u2014 added together with the service in the navigable-frames extraction; see services/design-frames-service/docs/EXTRACTION.md."
   },
   "a2a": {
     "enabled": true,
