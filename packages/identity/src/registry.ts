@@ -20,6 +20,10 @@ export const ENTITY_PREFIXES = {
   approval: 'fxdf_apr',
   discussion: 'fxdf_dsc',
   comment: 'fxdf_cmt',
+  generation: 'fxdf_gen',
+  artifactBundle: 'fxdf_bnd',
+  traceLink: 'fxdf_trc',
+  designPolicy: 'fxdf_dpl',
 } as const;
 
 export type EntityType = keyof typeof ENTITY_PREFIXES;

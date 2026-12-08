@@ -21,10 +21,14 @@ info:
       date: '2026-08-19'
       changes:
         - 'ADD /api/v1/projects CRUD (create mints fxdf_prj_*, additionalProperties:false, no client id) + GET /{id}/features.'
-        - 'ADD optional projectId reference on POST /api/v1/features (reference, not identity).'
+        - 'ADD projectId reference on POST /api/v1/features (reference, not identity); required so legacy content is tenant-owned.'
         - 'ADD GET /api/v1/features/{slug}/flows/{flowId}/approvals — append-only decision history (paginated).'
         - 'EXTEND approve/reject bodies: both accept optional contentStamp; reject now requires reason; responses echo the created approval id (fxdf_apr_*) + stamp. Old {approvedBy}-only approve callers still work.'
         - 'ADD discussions: POST/GET/GET{id}/PATCH{id} + POST {id}/comments, and convenience GET /api/v1/features/{slug}/discussions. Polymorphic target carries its type (targetType + targetRef).'
+    - version: 0.3.0
+      date: '2026-10-09'
+      changes:
+        - 'ADD project-owned native UX flow documents and append-only immutable revisions. New flows do not require Git or a feature manifest.'
     - version: 0.1.0
       date: '2026-08-11'
       changes:
@@ -32,6 +36,8 @@ info:
 servers:
   - url: http://localhost:4400
 security:
+  - bearerAuth: []
+    delegatedUser: []
   - bearerAuth: []
   - {}
 paths:
@@ -87,7 +93,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [slug]
+              required: [slug, projectId]
               properties:
                 slug: { type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$' }
                 name: { type: string }
@@ -97,12 +103,12 @@ paths:
                 sourceRepo: { type: string, nullable: true, description: "Which consuming product these frames are for, e.g. 'FuzeFront'." }
                 projectId:
                   allOf: [ { $ref: '#/components/schemas/ProjectId' } ]
-                  nullable: true
                   description: >
-                    OPTIONAL reference to an existing project (fxdf_prj_*) this
+                    Required reference to an existing project (fxdf_prj_*) this
                     feature belongs to. A reference to an entity that already
                     exists, NOT identity (identifier-standard §1): the feature's
-                    own id is still minted server-side. Omitted/null = unassigned.
+                    own id is still minted server-side. This binds shared legacy
+                    content to the verified tenant's App workspace.
 
   /api/v1/features/{slug}:
     get:
@@ -140,6 +146,50 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/v1/features/{slug}/import:
+    post:
+      summary: Atomically publish a complete repository frame set and immutable revision
+      description: >
+        Replaces the entire current manifest and frame set in one publication,
+        removing files absent from the request. expectedStamp is optional for an
+        unconditional publish, null for create-only, or the observed current
+        content stamp for compare-and-swap. A mismatch returns 409. Successful
+        retries reuse the same immutable revision and repair missing frame indexes.
+      parameters: [{ $ref: '#/components/parameters/Slug' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [manifest, frames]
+              properties:
+                manifest: { $ref: '#/components/schemas/Manifest' }
+                frames:
+                  type: object
+                  description: Complete flat HTML filename-to-content map; entry and all declared frames are required.
+                  additionalProperties: { type: string }
+                expectedStamp:
+                  type: string
+                  nullable: true
+                  pattern: '^[0-9a-f]{64}$'
+      responses:
+        '200':
+          description: Complete imported revision published
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [slug, stamp, frameCount, revision]
+                properties:
+                  slug: { type: string }
+                  stamp: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  frameCount: { type: integer, minimum: 0 }
+                  revision: { $ref: '#/components/schemas/ContentRevision' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/StampConflict' }
+
   /api/v1/features/{slug}/stamp:
     get:
       summary: Compute the current content stamp and compare to the persisted one (no write)
@@ -158,11 +208,95 @@ paths:
                   manifestStamp: { type: string, nullable: true }
                   current: { type: boolean }
     post:
-      summary: Compute AND persist the stamp onto the manifest
+      summary: Atomically compute, snapshot, and persist the exact current content stamp
       parameters: [{ $ref: '#/components/parameters/Slug' }]
       responses:
         '200': { description: OK }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/features/{slug}/revisions:
+    get:
+      summary: List immutable content revisions for a feature
+      description: >
+        Each item represents the exact frame bytes committed under a unique
+        content stamp. Revisions are created by full imports, review decisions,
+        or POSTing the feature stamp and
+        are never updated in place.
+      security: []
+      parameters: [{ $ref: '#/components/parameters/Slug' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [slug, revisions]
+                properties:
+                  slug: { type: string }
+                  revisions:
+                    type: array
+                    items: { $ref: '#/components/schemas/ContentRevision' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/features/{slug}/revisions/{stamp}:
+    get:
+      summary: Retrieve the exact manifest and frame bytes for an immutable revision
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/Slug' }
+        - name: stamp
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [slug, stamp, revision, manifest, frames]
+                properties:
+                  slug: { type: string }
+                  stamp: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  revision: { $ref: '#/components/schemas/ContentRevision' }
+                  manifest: { $ref: '#/components/schemas/Manifest' }
+                  frames:
+                    type: object
+                    additionalProperties: { type: string }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/features/{slug}/revisions/{stamp}/frame-refs:
+    get:
+      summary: Resolve frame identities within one immutable revision
+      description: >
+        Returns only frame references indexed for the supplied content stamp.
+        Use the returned frame id as targetRef for frame or element discussions;
+        this prevents annotations from being attached to a newer frame with the
+        same file name.
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/Slug' }
+        - name: stamp
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [slug, stamp, frames]
+                properties:
+                  slug: { type: string }
+                  stamp: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  frames:
+                    type: array
+                    items: { $ref: '#/components/schemas/RevisionFrameRef' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/v1/features/{slug}/frames/{file}:
@@ -207,7 +341,8 @@ paths:
       description: >
         Appends an `approve` decision to the flow's append-only approval log
         (never mutates an existing row). Backward-compatible: an old caller
-        sending only `{ approvedBy }` still works. If `contentStamp` is
+        sending only `{ approvedBy }` still works and binds the decision to the
+        current content stamp under the write guard. If `contentStamp` is
         supplied it binds the decision to the exact frames the reviewer saw
         (must equal the feature's current stamp, else 409). The response echoes
         the created approval (fxdf_apr_*) and the stamp it was bound to.
@@ -226,17 +361,16 @@ paths:
               additionalProperties: false
               required: [approvedBy]
               properties:
-                approvedBy: { type: string, description: 'Actor reference (email/subject). Paired with actorType server-side.' }
+                approvedBy: { type: string, description: 'Legacy compatibility field. Persisted actor is always the verified delegated user or machine subject.' }
                 actorType:
                   type: string
                   nullable: true
                   enum: [user, agent]
-                  description: 'OPTIONAL type discriminator for approvedBy (identifier-standard §2). Defaults to user when omitted.'
+                  description: 'Legacy compatibility field. Server derives user for delegated users and agent for machines.'
                 contentStamp:
                   type: string
-                  nullable: true
                   pattern: '^[0-9a-f]{64}$'
-                  description: 'OPTIONAL sha256 content stamp the reviewer saw; bound onto the decision. Mismatch with the current stamp → 409.'
+                  description: 'Sha256 stamp the reviewer saw. Omission binds to current content; null or malformed values fail validation. Mismatch with current content returns 409.'
       responses:
         '200':
           description: Approve decision recorded
@@ -255,7 +389,8 @@ paths:
         Appends a `reject` decision (with a required `reason`) to the flow's
         append-only approval log. Reject re-dispatches product-designer for an
         improving iteration; it does not delete prior rows. The response echoes
-        the created approval (fxdf_apr_*) and any bound stamp.
+        the created approval (fxdf_apr_*) and its bound stamp. Omission of
+        contentStamp binds to current content under the write guard.
       parameters:
         - { $ref: '#/components/parameters/Slug' }
         - name: flowId
@@ -272,17 +407,16 @@ paths:
               required: [reason]
               properties:
                 reason: { type: string, minLength: 1, description: 'Why the flow was rejected. REQUIRED as of v0.2.0 — an append-only decision log row must carry its rationale.' }
-                rejectedBy: { type: string, nullable: true, description: 'Actor reference (email/subject). Paired with actorType.' }
+                rejectedBy: { type: string, nullable: true, description: 'Legacy compatibility field. Persisted actor is always the verified delegated user or machine subject.' }
                 actorType:
                   type: string
                   nullable: true
                   enum: [user, agent]
-                  description: 'OPTIONAL type discriminator for rejectedBy (identifier-standard §2). Defaults to user when omitted.'
+                  description: 'Legacy compatibility field. Server derives user for delegated users and agent for machines.'
                 contentStamp:
                   type: string
-                  nullable: true
                   pattern: '^[0-9a-f]{64}$'
-                  description: 'OPTIONAL sha256 content stamp the reviewer saw; bound onto the decision.'
+                  description: 'Sha256 stamp the reviewer saw; omission binds to current content. Null and malformed values fail validation; stale stamps return 409.'
       responses:
         '200':
           description: Reject decision recorded
@@ -409,6 +543,390 @@ paths:
                     items: { $ref: '#/components/schemas/FeatureSummary' }
                   page: { $ref: '#/components/schemas/PageInfo' }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/projects/{id}/flows:
+    parameters: [{ $ref: '#/components/parameters/ProjectIdPath' }]
+    get:
+      summary: List project-owned native UX flows
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/NativeFlow' } }
+                  page: { $ref: '#/components/schemas/PageInfo' }
+    post:
+      summary: Create a native UX flow and its first immutable document revision
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NativeFlowCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [flow, revision]
+                properties:
+                  flow: { $ref: '#/components/schemas/NativeFlow' }
+                  revision: { $ref: '#/components/schemas/FlowDocumentRevision' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/projects/{id}/flows/{flowId}:
+    get:
+      summary: Get one project-owned native UX flow
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/ProjectIdPath' }
+        - { $ref: '#/components/parameters/FlowIdPath' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/NativeFlow' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/projects/{id}/flows/{flowId}/revisions:
+    parameters:
+      - { $ref: '#/components/parameters/ProjectIdPath' }
+      - { $ref: '#/components/parameters/FlowIdPath' }
+    get:
+      summary: List immutable native flow document revisions
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/FlowDocumentRevision' } }
+                  page: { $ref: '#/components/schemas/PageInfo' }
+    post:
+      summary: Append a native flow document revision with optimistic concurrency
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FlowDocumentRevisionCreate' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/FlowDocumentRevision' } } } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: expectedRevision differs from current latest revision }
+
+  /api/v1/projects/{id}/flows/{flowId}/revisions/{revision}:
+    get:
+      summary: Read one immutable native flow document revision
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/ProjectIdPath' }
+        - { $ref: '#/components/parameters/FlowIdPath' }
+        - name: revision
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/FlowDocumentRevision' } } } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/projects/{id}/repositories:
+    parameters: [{ $ref: '#/components/parameters/ProjectIdPath' }]
+    get:
+      summary: List database-managed repository connections for an App workspace
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProjectRepository' }
+    post:
+      summary: Connect a repository to an App and adopt matching imported frames
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectRepositoryCreate' }
+      responses:
+        '201':
+          description: Connected
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectRepository' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/projects/{id}/artifact-bundles:
+    parameters: [{ $ref: '#/components/parameters/ProjectIdPath' }]
+    get:
+      summary: List native immutable UX artifact bundle revisions for an App
+      security: []
+      parameters:
+        - name: flowKey
+          in: query
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,99}$' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ArtifactBundle' } }
+    post:
+      summary: Declare a private immutable UX artifact bundle revision
+      description: Bytes never enter PostgreSQL and bucket/object credentials are never exposed to the browser.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ArtifactBundleCreate' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ArtifactBundle' } } } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/projects/{id}/artifact-bundles/{bundleId}:
+    parameters:
+      - { $ref: '#/components/parameters/ProjectIdPath' }
+      - { $ref: '#/components/parameters/ArtifactBundleIdPath' }
+    get:
+      summary: Read an artifact bundle's immutable object manifest
+      security: []
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ArtifactBundle' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/projects/{id}/artifact-bundles/{bundleId}/objects/{path}:
+    put:
+      summary: Upload one declared object to the service-owned private store
+      parameters:
+        - { $ref: '#/components/parameters/ProjectIdPath' }
+        - { $ref: '#/components/parameters/ArtifactBundleIdPath' }
+        - name: path
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content: { '*/*': { schema: { type: string, format: binary } } }
+      responses:
+        '204': { description: Uploaded }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/projects/{id}/artifact-bundles/{bundleId}/seal:
+    post:
+      summary: Verify every declared private object and seal an immutable revision
+      parameters:
+        - { $ref: '#/components/parameters/ProjectIdPath' }
+        - { $ref: '#/components/parameters/ArtifactBundleIdPath' }
+      responses:
+        '200': { description: Sealed, content: { application/json: { schema: { $ref: '#/components/schemas/ArtifactBundle' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/artifact-bundles/{bundleId}/objects/{path}:
+    get:
+      summary: Relay a declared object from a sealed private bundle for a sandboxed preview
+      description: FuzeFront's Permit.io/OPAL gateway authorizes this route; it is not a public object URL.
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/ArtifactBundleIdPath' }
+        - name: path
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Object bytes }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/projects/{id}/workspace:
+    get:
+      summary: Get an app workspace with manifest-backed counts and its latest design system
+      security: []
+      parameters: [{ $ref: '#/components/parameters/ProjectIdPath' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectWorkspace' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/projects/{id}/design-system:
+    get:
+      summary: Get the latest immutable design-system revision
+      security: []
+      parameters: [{ $ref: '#/components/parameters/ProjectIdPath' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DesignSystemRevision' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/projects/{id}/design-system/revisions:
+    parameters: [{ $ref: '#/components/parameters/ProjectIdPath' }]
+    get:
+      summary: List design-system revisions in ascending revision order
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/DesignSystemRevision' } }
+                  page: { $ref: '#/components/schemas/PageInfo' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      summary: Append a design-system snapshot with an optimistic predecessor check
+      description: >
+        expectedRevision must equal the current latest revision (0 initially).
+        Component decisions and token edits create a new snapshot; old snapshots
+        remain readable. createdBy is taken from the verified caller.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DesignSystemRevisionCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DesignSystemRevision' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: expectedRevision differs from the current latest revision }
+
+  /api/v1/projects/{id}/design-system/revisions/{revision}:
+    get:
+      summary: Read a historical design-system snapshot
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/ProjectIdPath' }
+        - name: revision
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DesignSystemRevision' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/projects/{id}/trace-links:
+    parameters: [{ $ref: '#/components/parameters/ProjectIdPath' }]
+    get:
+      summary: List durable FuzePlan/FuzeQuality decision evidence for an App
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: OK }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      summary: Attach immutable business or QA evidence to a UX target
+      description: External URLs are display-only evidence locators and are never fetched by FuzeX.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/TraceLinkCreate' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/TraceLink' } } } }
+        '400': { $ref: '#/components/responses/Validation' }
+
+  /api/v1/projects/{id}/design-policies:
+    parameters: [{ $ref: '#/components/parameters/ProjectIdPath' }]
+    get:
+      summary: List scoped design-agent policies; approvedOnly=true is safe for agent consumption
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: OK } }
+    post:
+      summary: Draft a natural-language design policy linked to decision evidence
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DesignPolicyCreate' } } }
+      responses: { '201': { description: Created } }
+
+  /api/v1/projects/{id}/design-policies/{policyId}/approve:
+    post:
+      summary: Explicitly approve a draft policy for AI-agent consumption
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProjectIdPath' }
+        - name: policyId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^fxdf_dpl_[0-9a-hjkmnp-tv-z]+$' }
+      responses:
+        '200': { description: Approved }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/projects/{id}/design-policies/{policyId}/supersede:
+    post:
+      summary: Supersede an approved or draft policy with a new immutable draft
+      description: The replacement is a new draft linked to the prior policy; the prior instruction is retained as historical evidence and removed from agent consumption.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProjectIdPath' }
+        - name: policyId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/DesignPolicyId' }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DesignPolicyCreate' } } }
+      responses:
+        '201': { description: Replacement draft created }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
 
   /api/v1/discussions:
     get:
@@ -568,12 +1086,27 @@ paths:
 
 components:
   securitySchemes:
+    delegatedUser:
+      type: apiKey
+      in: header
+      name: X-Fuze-Delegation
+      description: >
+        Server-to-server header with value Bearer <delegation-token>. FuzeFront's
+        same-origin proxy exchanges the browser session for a fuze-delegation
+        token with audience service:fuzex. Authorization must contain its
+        immediate actor's fuze-workload token. Both are introspected; actor.sub
+        must match the workload subject and tenant-bound workloads must match
+        the delegated tenant. Delegation requires fuzex:frames:read for reads
+        and fuzex:frames:write for mutations. Invalid supplied delegation never
+        falls back to anonymous reads or direct machine writes. Browsers never
+        receive either upstream credential.
     bearerAuth:
       type: http
       scheme: bearer
       description: >
-        A FuzeFront-issued MACHINE token (OAuth2 client-credentials), required
-        for all write operations (POST/PUT/DELETE). Reads are public.
+        A FuzeFront-issued MACHINE token for direct service writes, or the
+        fuze-workload token accompanying delegatedUser for hosted user calls.
+        Reads without delegation are public. All write methods require auth.
 
         Obtain one from FuzeFront's `POST /api/v1/security/tokens`. This service
         verifies it per request against FuzeFront's
@@ -598,6 +1131,16 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/ProjectId' }
+    ArtifactBundleIdPath:
+      name: bundleId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ArtifactBundleId' }
+    FlowIdPath:
+      name: flowId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/FlowId' }
     DiscussionIdPath:
       name: id
       in: path
@@ -642,6 +1185,25 @@ components:
               expectedStamp: { type: string, pattern: '^[0-9a-f]{64}$' }
               suppliedStamp: { type: string, pattern: '^[0-9a-f]{64}$' }
   schemas:
+    RevisionFrameRef:
+      type: object
+      required: [id, file, contentStamp]
+      properties:
+        id: { $ref: '#/components/schemas/FrameRefId' }
+        file: { type: string }
+        flowId:
+          allOf: [{ $ref: '#/components/schemas/FlowId' }]
+          nullable: true
+        contentStamp: { type: string, pattern: '^[0-9a-f]{64}$' }
+    ContentRevision:
+      type: object
+      required: [stamp, createdAt]
+      properties:
+        stamp: { type: string, pattern: '^[0-9a-f]{64}$' }
+        createdAt: { type: string, format: date-time }
+        sourceRepo: { type: string, nullable: true }
+        sourceStamp: { type: string, nullable: true, pattern: '^[0-9a-f]{64}$', description: Original repository tree stamp before hosted transformations. }
+        importerVersion: { type: string, nullable: true }
     FeatureSummary:
       type: object
       properties:
@@ -668,6 +1230,8 @@ components:
         designSystem: { type: string }
         entry: { type: string }
         sourceRepo: { type: string, nullable: true }
+        sourceStamp: { type: string, pattern: '^[0-9a-f]{64}$', description: Original repository tree stamp before CSS embedding and provenance fields. }
+        importerVersion: { type: string }
         stamp: { type: string, nullable: true }
         frames:
           type: array
@@ -719,6 +1283,13 @@ components:
       pattern: '^fxdf_prj_[0-9a-hjkmnp-tv-z]+$'
       description: 'Project TypeID, e.g. fxdf_prj_01h455vb4pex5vsknk084sn02q.'
       example: fxdf_prj_01h455vb4pex5vsknk084sn02q
+    ArtifactBundleId:
+      type: string
+      pattern: '^fxdf_bnd_[0-9a-hjkmnp-tv-z]+$'
+    FlowId:
+      type: string
+      pattern: '^fxdf_flw_[0-9a-hjkmnp-tv-z]+$'
+      example: fxdf_flw_01h455vb4pex5vsknk084sn02q
     ApprovalId:
       type: string
       pattern: '^fxdf_apr_[0-9a-hjkmnp-tv-z]+$'
@@ -734,6 +1305,45 @@ components:
     FrameRefId:
       type: string
       pattern: '^fxdf_frm_[0-9a-hjkmnp-tv-z]+$'
+    TraceLinkId:
+      type: string
+      pattern: '^fxdf_trc_[0-9a-hjkmnp-tv-z]+$'
+    DesignPolicyId:
+      type: string
+      pattern: '^fxdf_dpl_[0-9a-hjkmnp-tv-z]+$'
+    TraceTargetType:
+      type: string
+      enum: [project, flow, flowStep, frame, element, designSystemComponent]
+    TraceLinkCreate:
+      type: object
+      additionalProperties: false
+      required: [targetType, targetRef, sourceSystem, sourceKind, externalRef]
+      properties:
+        targetType: { $ref: '#/components/schemas/TraceTargetType' }
+        targetRef: { type: string }
+        selector: { type: string, nullable: true }
+        contentStamp: { type: string, nullable: true, pattern: '^[0-9a-f]{64}$' }
+        sourceSystem: { type: string, enum: [fuzeplan, fuzequality, fuzex] }
+        sourceKind: { type: string, enum: [requirement, llm_quote, test_case, design_decision] }
+        externalRef: { type: string }
+        externalUrl: { type: string, format: uri, nullable: true }
+        quoteText: { type: string, nullable: true }
+        metadata: { type: object }
+    TraceLink:
+      allOf: [{ $ref: '#/components/schemas/TraceLinkCreate' }]
+      properties:
+        id: { $ref: '#/components/schemas/TraceLinkId' }
+    DesignPolicyCreate:
+      type: object
+      additionalProperties: false
+      required: [targetType, targetRef, title, instruction]
+      properties:
+        targetType: { $ref: '#/components/schemas/TraceTargetType' }
+        targetRef: { type: string }
+        selector: { type: string, nullable: true }
+        title: { type: string }
+        instruction: { type: string, description: Natural-language semantic UX instruction, not CSS-only guidance. }
+        traceLinkIds: { type: array, items: { $ref: '#/components/schemas/TraceLinkId' } }
       example: fxdf_frm_01h455vb4pex5vsknk084sn02q
 
     PageInfo:
@@ -753,7 +1363,7 @@ components:
 
     Project:
       type: object
-      required: [id, name, createdAt, updatedAt]
+      required: [id, name, organizationId, createdAt, updatedAt]
       properties:
         id: { $ref: '#/components/schemas/ProjectId' }
         name: { type: string }
@@ -761,7 +1371,12 @@ components:
         sourceRepo:
           type: string
           nullable: true
-          description: "Which consuming product this project's features are for, e.g. 'FuzeFront'."
+          deprecated: true
+          description: "Legacy display metadata. App-to-repository ownership is managed by ProjectRepository."
+        organizationId:
+          type: string
+          format: uuid
+          description: Verified FuzeFront tenant binding. Server-managed; never accepted in a create or patch body.
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     ProjectCreate:
@@ -774,7 +1389,7 @@ components:
       properties:
         name: { type: string, minLength: 1 }
         description: { type: string, nullable: true }
-        sourceRepo: { type: string, nullable: true }
+        sourceRepo: { type: string, nullable: true, deprecated: true }
     ProjectPatch:
       type: object
       additionalProperties: false
@@ -783,7 +1398,155 @@ components:
       properties:
         name: { type: string, minLength: 1 }
         description: { type: string, nullable: true }
-        sourceRepo: { type: string, nullable: true }
+        sourceRepo: { type: string, nullable: true, deprecated: true }
+
+    ProjectRepository:
+      type: object
+      required: [repository, framesPath, createdAt]
+      properties:
+        repository: { type: string, pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' }
+        framesPath: { type: string, description: 'Repository-relative root containing static UX frames.' }
+        createdAt: { type: string, format: date-time }
+        adoptedFeatures: { type: integer, minimum: 0, description: 'Previously imported provenance-matched UX areas adopted by this connection.' }
+    ProjectRepositoryCreate:
+      type: object
+      additionalProperties: false
+      required: [repository]
+      properties:
+        repository: { type: string, pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' }
+        framesPath: { type: string, default: 'design/frames' }
+
+    ArtifactObject:
+      type: object
+      required: [path, contentType, byteSize, sha256]
+      properties:
+        path: { type: string, description: 'Safe relative object path inside the immutable bundle.' }
+        contentType: { type: string }
+        byteSize: { type: integer, minimum: 0, maximum: 1073741824 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+    ArtifactBundleCreate:
+      type: object
+      additionalProperties: false
+      required: [flowKey, displayName, contentSha256, objects]
+      properties:
+        flowKey: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,99}$' }
+        displayName: { type: string, minLength: 1 }
+        contentSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: 'Hash of the canonical bundle manifest.' }
+        objects: { type: array, minItems: 1, maxItems: 500, items: { $ref: '#/components/schemas/ArtifactObject' } }
+    ArtifactBundle:
+      type: object
+      required: [id, projectId, flowKey, revision, displayName, contentSha256, state, createdBy, createdAt, sealedAt]
+      properties:
+        id: { $ref: '#/components/schemas/ArtifactBundleId' }
+        projectId: { $ref: '#/components/schemas/ProjectId' }
+        flowKey: { type: string }
+        revision: { type: integer, minimum: 1 }
+        displayName: { type: string }
+        contentSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        state: { type: string, enum: [uploading, sealed] }
+        createdBy: { type: string, description: 'Verified FuzeFront actor subject.' }
+        createdAt: { type: string, format: date-time }
+        sealedAt: { type: string, format: date-time, nullable: true }
+        objects: { type: array, items: { $ref: '#/components/schemas/ArtifactObject' } }
+    DetectedService:
+      type: object
+      required: [name, openapi, featureCount]
+      properties:
+        name: { type: string }
+        openapi: { type: string }
+        featureCount: { type: integer, minimum: 1 }
+
+    NativeFlow:
+      type: object
+      required: [id, projectId, key, name, description, currentRevision, createdAt, updatedAt]
+      properties:
+        id: { $ref: '#/components/schemas/FlowId' }
+        projectId: { $ref: '#/components/schemas/ProjectId' }
+        key: { type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$' }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        currentRevision: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    NativeFlowCreate:
+      type: object
+      additionalProperties: false
+      required: [key, name, document]
+      properties:
+        key: { type: string, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$' }
+        name: { type: string, minLength: 1 }
+        description: { type: string, nullable: true }
+        document: { type: object, additionalProperties: true, description: 'Portable UX flow document, e.g. React Flow nodes/edges.' }
+        message: { type: string, nullable: true }
+    FlowDocumentRevisionCreate:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, document]
+      properties:
+        expectedRevision: { type: integer, minimum: 1, maximum: 2147483646 }
+        document: { type: object, additionalProperties: true }
+        message: { type: string, nullable: true }
+    FlowDocumentRevision:
+      type: object
+      required: [flowId, revision, document, message, createdBy, createdAt]
+      properties:
+        flowId: { $ref: '#/components/schemas/FlowId' }
+        revision: { type: integer, minimum: 1 }
+        document: { type: object, additionalProperties: true }
+        message: { type: string, nullable: true }
+        createdBy: { type: string, description: Verified caller subject }
+        createdAt: { type: string, format: date-time }
+
+    ProjectWorkspace:
+      type: object
+      required: [project, repositories, detectedServices, featureCount, flowCount, frameCount, designSystem]
+      properties:
+        project: { $ref: '#/components/schemas/Project' }
+        repositories: { type: array, items: { $ref: '#/components/schemas/ProjectRepository' } }
+        detectedServices: { type: array, items: { $ref: '#/components/schemas/DetectedService' } }
+        featureCount: { type: integer, minimum: 0 }
+        flowCount: { type: integer, minimum: 0 }
+        frameCount: { type: integer, minimum: 0 }
+        designSystem:
+          allOf: [{ $ref: '#/components/schemas/DesignSystemRevision' }]
+          nullable: true
+
+    DesignSystemComponent:
+      type: object
+      additionalProperties: false
+      required: [key, name]
+      properties:
+        key: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]*$' }
+        name: { type: string, minLength: 1 }
+        description: { type: string }
+        selector: { type: string }
+        usage: { type: string }
+        status: { type: string, enum: [draft, approved, rejected] }
+        reason: { type: string, description: Required and non-empty when status is rejected }
+
+    DesignSystemRevisionCreate:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, name, tokens, components]
+      properties:
+        expectedRevision: { type: integer, minimum: 0, maximum: 2147483646 }
+        name: { type: string, minLength: 1 }
+        description: { type: string, nullable: true }
+        tokens: { type: object, additionalProperties: true }
+        components: { type: array, items: { $ref: '#/components/schemas/DesignSystemComponent' } }
+
+    DesignSystemRevision:
+      type: object
+      required: [projectId, revision, name, description, tokens, components, createdBy, createdAt]
+      properties:
+        projectId: { $ref: '#/components/schemas/ProjectId' }
+        revision: { type: integer, minimum: 1 }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        tokens: { type: object, additionalProperties: true }
+        components: { type: array, items: { $ref: '#/components/schemas/DesignSystemComponent' } }
+        createdBy: { type: string, description: Verified caller subject }
+        createdAt: { type: string, format: date-time }
 
     Approval:
       type: object
@@ -800,7 +1563,7 @@ components:
           type: string
           enum: [approve, reject]
           description: 'Discriminator for the approve/reject union.'
-        actorRef: { type: string, description: 'Who decided (approvedBy/rejectedBy).' }
+        actorRef: { type: string, description: 'Verified delegated user subject or machine subject; never a client-supplied identity.' }
         actorType:
           type: string
           enum: [user, agent]
@@ -809,7 +1572,7 @@ components:
           type: string
           nullable: true
           pattern: '^[0-9a-f]{64}$'
-          description: 'The sha256 stamp this decision was bound to, when supplied.'
+          description: 'The sha256 stamp this decision was bound to. New hosted decisions always bind a stamp; null may occur in legacy imported history.'
         reason:
           type: string
           nullable: true
@@ -865,7 +1628,10 @@ components:
         targetSelector:
           type: string
           nullable: true
-          description: 'Required when targetType=element (a data-* testHook selector); otherwise omit.'
+          description: >
+            Required when targetType=element. Must be `body`,
+            `[data-testhook=<value>]`, or `[data-testid=<value>]` and resolve
+            against the exact frame revision; otherwise omit.
         title: { type: string, nullable: true }
 
     Comment:
@@ -901,4 +1667,4 @@ components:
           type: string
           nullable: true
           enum: [user, agent]
-          description: 'Optional type discriminator for the author; defaults to user.'
+          description: 'Legacy compatibility field. Server derives user for delegated users and agent for machines.'

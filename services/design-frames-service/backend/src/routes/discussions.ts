@@ -4,7 +4,9 @@
 import { Router, type Request } from 'express';
 import * as discussionRepo from '../repositories/discussionRepo';
 import * as commentRepo from '../repositories/commentRepo';
-import { requireFeatureRowBySlug } from '../repositories/featureRepo';
+import * as frameRefRepo from '../repositories/frameRefRepo';
+import * as featureRepo from '../repositories/featureRepo';
+import * as fileStore from '../lib/fileStore';
 import {
   assertRef,
   fromUuid,
@@ -13,10 +15,11 @@ import {
   type DiscussionTargetType,
   type EntityId,
 } from '../lib/identity';
-import { NotFoundError, ValidationError } from '../lib/errors';
+import { NotFoundError, UnauthorizedError, ValidationError } from '../lib/errors';
 import { parsePageParams } from '../lib/pagination';
 import { query } from '../lib/db';
 import type { LoggedRequest } from '../lib/logger';
+import { authenticatedActor, type AuthenticatedRequest } from '../middleware/auth';
 
 export const discussionsRouter = Router();
 export const featureDiscussionsRouter = Router();
@@ -27,21 +30,49 @@ function log(req: Request) {
   return (req as LoggedRequest).log!;
 }
 
-// The Comment author reference is SERVER-DERIVED, never client-chosen
-// (identifier-standard: "an id is never a capability" — a client must not
-// be able to name who authored a row; openapi.yaml's CommentCreate is
-// additionalProperties:false and declares NO `authorRef` property, only
-// `body`/`parentCommentId`/`authorType`). This service authenticates writes
-// with a single SHARED bearer token (middleware/auth.ts) rather than a
-// per-user principal, so there is no real per-user identity to derive from
-// yet — this constant stands in for "the authenticated service actor" until
-// the auth model carries one. See PR description: a richer per-user
-// authorRef needs a per-user auth model upstream of this service.
-const SERVICE_ACTOR_REF = 'service-actor';
+function verifiedOrganizationId(req: Request): string {
+  const auth = req as AuthenticatedRequest;
+  const identity = auth.delegatedIdentity ?? auth.machineIdentity;
+  if (!identity?.tenantId) throw new UnauthorizedError('a verified FuzeFront tenant identity is required');
+  return identity.tenantId;
+}
 
-function resolveActor(body: Record<string, unknown>): { authorRef: string; authorType: 'user' | 'agent' } {
-  const authorType = body.authorType === 'agent' ? 'agent' : 'user';
-  return { authorRef: SERVICE_ACTOR_REF, authorType };
+/**
+ * Discussions are globally-addressable by TypeID, but the target they describe
+ * is not.  Keep the ownership check local as defense in depth alongside the
+ * live FuzeFront Security decision; never expose a target merely because its
+ * identifier is well formed.
+ */
+async function requireTenantTarget(
+  targetType: DiscussionTargetType,
+  targetRefUuid: string,
+  organizationId: string,
+  reqLog: ReturnType<typeof log>,
+): Promise<void> {
+  const ownershipSql: Record<DiscussionTargetType, string> = {
+    project: `select 1 from design_frames.project p where p.id = $1 and p.organization_id = $2`,
+    feature: `select 1 from design_frames.feature f join design_frames.project p on p.id = f.project_id where f.id = $1 and p.organization_id = $2`,
+    flow: `select 1 from design_frames.flow f
+             left join design_frames.project direct_project on direct_project.id = f.project_id
+             left join design_frames.feature feature on feature.id = f.feature_id
+             left join design_frames.project feature_project on feature_project.id = feature.project_id
+            where f.id = $1 and (direct_project.organization_id = $2 or feature_project.organization_id = $2)`,
+    frame: `select 1 from design_frames.frame_ref r join design_frames.feature f on f.id = r.feature_id join design_frames.project p on p.id = f.project_id where r.id = $1 and p.organization_id = $2`,
+    element: `select 1 from design_frames.frame_ref r join design_frames.feature f on f.id = r.feature_id join design_frames.project p on p.id = f.project_id where r.id = $1 and p.organization_id = $2`,
+  };
+  const { rows } = await query<{ exists: boolean }>(
+    `select exists(${ownershipSql[targetType]}) as exists`,
+    [targetRefUuid, organizationId],
+    reqLog,
+  );
+  if (!rows[0]?.exists) throw new NotFoundError(`${targetType} not found`);
+}
+
+// Client authorType remains accepted for compatibility, but cannot override
+// the verified delegated user or machine principal used for audit records.
+function resolveActor(req: Request): { authorRef: string; authorType: 'user' | 'agent' } {
+  const { actorRef, actorType } = authenticatedActor(req);
+  return { authorRef: actorRef, authorType: actorType };
 }
 
 function toWireDiscussion(row: discussionRepo.DiscussionRow): ReturnType<typeof discussionRepo.toDiscussionDTO> {
@@ -67,6 +98,7 @@ discussionsRouter.get('/', async (req, res) => {
   const resolvedParam = req.query.resolved;
   const resolved = resolvedParam === undefined ? null : resolvedParam === 'true';
   const page = parsePageParams(req.query as Record<string, unknown>);
+  await requireTenantTarget(targetType as DiscussionTargetType, targetRefUuid, verifiedOrganizationId(req), log(req));
   const result = await discussionRepo.listByTarget(targetType as DiscussionTargetType, targetRefUuid, resolved, page, log(req));
   res.status(200).json({ items: result.items.map(toWireDiscussion), page: result.page });
 });
@@ -104,6 +136,11 @@ discussionsRouter.post('/', async (req, res) => {
   // for a well-formed-but-nonexistent reference.
   const exists = await targetExists(targetType as DiscussionTargetType, targetRefUuid, log(req));
   if (!exists) throw new NotFoundError(`${targetType} '${body.targetRef}' not found`);
+  await requireTenantTarget(targetType as DiscussionTargetType, targetRefUuid, verifiedOrganizationId(req), log(req));
+
+  if (targetType === 'element') {
+    await assertSelectorExistsInRevision(targetRefUuid, body.targetSelector as string, log(req));
+  }
 
   const row = await discussionRepo.createDiscussion(
     {
@@ -116,6 +153,34 @@ discussionsRouter.post('/', async (req, res) => {
   );
   res.status(201).json(toWireDiscussion(row));
 });
+
+async function assertSelectorExistsInRevision(frameRefUuid: string, selector: string, reqLog: ReturnType<typeof log>) {
+  const frame = await frameRefRepo.resolveFrameRef(frameRefUuid, reqLog);
+  if (!frame) throw new NotFoundError(`frame '${frameRefUuid}' not found`);
+  const revision = await fileStore.getRevision(frame.feature_slug, frame.content_stamp);
+  const html = revision.frames.get(frame.file);
+  if (!html) throw new NotFoundError(`frame '${frame.file}' is not available in revision '${frame.content_stamp}'`);
+
+  // The design-frames contract exposes component anchors as data-testhook or
+  // data-testid attributes. Limiting discussion anchors to these selectors (or
+  // `body` for frame-level feedback) keeps them portable across versions and
+  // makes validation possible without executing arbitrary selector engines.
+  if (selector === 'body') return;
+  const match = /^\[data-(?:testhook|testid)=(?:"([^"]+)"|'([^']+)'|([^\]]+))\]$/.exec(selector);
+  const value = match?.[1] ?? match?.[2] ?? match?.[3];
+  if (!value) {
+    throw new ValidationError('targetSelector must be body, [data-testhook=<value>], or [data-testid=<value>]');
+  }
+  const attr = selector.startsWith('[data-testhook=') ? 'data-testhook' : 'data-testid';
+  const attribute = new RegExp(`\\b${attr}\\s*=\\s*(["'])${escapeRegExp(value)}\\1|\\b${attr}\\s*=\\s*${escapeRegExp(value)}(?=\\s|>|/)`, 'i');
+  if (!attribute.test(html)) {
+    throw new ValidationError(`targetSelector '${selector}' does not exist in revision '${frame.content_stamp}'`);
+  }
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 async function targetExists(targetType: DiscussionTargetType, uuid: string, reqLog: ReturnType<typeof log>): Promise<boolean> {
   const table =
@@ -132,6 +197,7 @@ async function targetExists(targetType: DiscussionTargetType, uuid: string, reqL
 discussionsRouter.get('/:id', async (req, res) => {
   const id = assertRef('discussion', req.params.id) as EntityId<'discussion'>;
   const row = await discussionRepo.getDiscussion(id, log(req));
+  await requireTenantTarget(row.target_type, row.target_ref, verifiedOrganizationId(req), log(req));
   const comments = await commentRepo.listByDiscussion(row.id, log(req));
   res.status(200).json({ ...toWireDiscussion(row), comments: comments.map(commentRepo.toCommentDTO) });
 });
@@ -141,6 +207,8 @@ discussionsRouter.patch('/:id', async (req, res) => {
   const id = assertRef('discussion', req.params.id) as EntityId<'discussion'>;
   const body = (req.body ?? {}) as Record<string, unknown>;
   if (typeof body.resolved !== 'boolean') throw new ValidationError('resolved (boolean) is required');
+  const existing = await discussionRepo.getDiscussion(id, log(req));
+  await requireTenantTarget(existing.target_type, existing.target_ref, verifiedOrganizationId(req), log(req));
   const row = await discussionRepo.setResolved(id, body.resolved, log(req));
   res.status(200).json(toWireDiscussion(row));
 });
@@ -149,6 +217,7 @@ discussionsRouter.patch('/:id', async (req, res) => {
 discussionsRouter.post('/:id/comments', async (req, res) => {
   const id = assertRef('discussion', req.params.id) as EntityId<'discussion'>;
   const discussion = await discussionRepo.getDiscussion(id, log(req));
+  await requireTenantTarget(discussion.target_type, discussion.target_ref, verifiedOrganizationId(req), log(req));
   const body = (req.body ?? {}) as Record<string, unknown>;
   // openapi.yaml CommentCreate: additionalProperties:false, properties
   // body/parentCommentId/authorType ONLY — no `authorRef` (see
@@ -168,7 +237,7 @@ discussionsRouter.post('/:id/comments', async (req, res) => {
   }
   if (errors.length) throw new ValidationError('invalid comment create body', errors);
 
-  const { authorRef, authorType } = resolveActor(body);
+  const { authorRef, authorType } = resolveActor(req);
   const row = await commentRepo.insertComment(
     {
       discussionId: discussion.id,
@@ -184,7 +253,7 @@ discussionsRouter.post('/:id/comments', async (req, res) => {
 
 // GET /api/v1/features/:slug/discussions — convenience wrapper.
 featureDiscussionsRouter.get('/:slug/discussions', async (req, res) => {
-  const featureRow = await requireFeatureRowBySlug(req.params.slug, log(req));
+  const featureRow = await featureRepo.requireFeatureOwnedByOrganization(req.params.slug, verifiedOrganizationId(req), log(req));
   const resolvedParam = req.query.resolved;
   const resolved = resolvedParam === undefined ? null : resolvedParam === 'true';
   const page = parsePageParams(req.query as Record<string, unknown>);
