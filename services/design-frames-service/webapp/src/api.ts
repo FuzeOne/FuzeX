@@ -9,9 +9,29 @@ declare global {
   }
 }
 
+/**
+ * Resolve the API base. Inside the portal the PAGE route is `/app/fuzex` while
+ * this remote's chunks are served from `/apps/fuzex/`, so the page path alone
+ * misses the portal mount; the module's own URL catches it. The page path is
+ * kept as a second signal for a page opened directly under `/apps/fuzex/`.
+ */
+const HOSTED_PREFIX = '/apps/fuzex/'
+
+export function resolveApiBase(override: string | undefined, moduleUrl: string, pagePath = ''): string {
+  if (override !== undefined) return override
+  let modulePath = ''
+  try {
+    modulePath = new URL(moduleUrl).pathname
+  } catch {
+    // unparseable module URL: fall back to the page path below
+  }
+  return modulePath.startsWith(HOSTED_PREFIX) || pagePath.startsWith(HOSTED_PREFIX) ? '/api/v1/fuzex' : ''
+}
+
 const API_BASE =
-  typeof window === 'undefined' ? '' : window.DESIGN_FRAMES_API_BASE ??
-    (window.location.pathname.startsWith('/apps/fuzex/') ? '/api/v1/fuzex' : '')
+  typeof window === 'undefined'
+    ? ''
+    : resolveApiBase(window.DESIGN_FRAMES_API_BASE, import.meta.url, window.location?.pathname ?? '')
 
 export class ApiError extends Error {
   status: number
