@@ -1,0 +1,240 @@
+{
+  "server": "fuzex-figma-bridge",
+  "protocolVersion": "2024-11-05",
+  "transport": "sse",
+  "note": "Tool manifest for mcp-maintainer. The bridge-server.js uses HTTP/SSE transport (port 3015) — the manifest.json mcp.servers entry declares 'stdio', which is a drift the product team must resolve. `mutates: true` tools forward a Figma write operation to the plugin; `mutates: false` tools are pure reads. All inputSchemas use `additionalProperties: true` because the bridge passes params straight through to the Figma plugin without inspection — the plugin's accepted params are authoritative; this manifest documents the known surface only. NEEDS PRODUCT: (1) transport declared as 'stdio' in manifest but server binds HTTP/SSE — reconcile manifest or change server; (2) full per-param inputSchemas must come from the plugin's actual handlers in code.js; (3) mcp-server-config.json hardcodes an absolute Windows cwd and is not portable — fix or remove.",
+  "tools": [
+    {
+      "name": "get_document_info",
+      "description": "Get metadata about the currently open Figma document (name, id, version, etc.).",
+      "mutates": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "get_pages",
+      "description": "List all pages in the current Figma document with their ids and names.",
+      "mutates": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "create_page",
+      "description": "Create a new page in the current Figma document.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Name for the new page." }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "delete_page",
+      "description": "Delete a page from the current Figma document by page id.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pageId": { "type": "string", "description": "Id of the page to delete." }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "get_nodes",
+      "description": "Get nodes from a page, optionally filtered to specific node ids.",
+      "mutates": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pageId": { "type": "string", "description": "Id of the page to read nodes from." },
+          "nodeIds": { "type": "array", "items": { "type": "string" }, "description": "Optional list of node ids to fetch; omit to get all top-level nodes." }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "create_frame",
+      "description": "Create a new frame on a page at the given position and size.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "width": { "type": "number" },
+          "height": { "type": "number" },
+          "pageId": { "type": "string", "description": "Target page id; defaults to current page." }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "create_rectangle",
+      "description": "Create a rectangle shape on a page.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "width": { "type": "number" },
+          "height": { "type": "number" },
+          "name": { "type": "string" },
+          "pageId": { "type": "string" },
+          "parentId": { "type": "string", "description": "Id of the parent node to place this inside." }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "create_ellipse",
+      "description": "Create an ellipse shape on a page.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "width": { "type": "number" },
+          "height": { "type": "number" },
+          "name": { "type": "string" },
+          "pageId": { "type": "string" },
+          "parentId": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "create_text",
+      "description": "Create a text node on a page.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "content": { "type": "string", "description": "Text content to display." },
+          "name": { "type": "string" },
+          "pageId": { "type": "string" },
+          "parentId": { "type": "string" },
+          "fontSize": { "type": "number" }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "modify_node",
+      "description": "Modify one or more properties of an existing node.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "nodeId": { "type": "string", "description": "Id of the node to modify." },
+          "properties": { "type": "object", "description": "Key/value pairs of Figma node properties to set.", "additionalProperties": true }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "delete_node",
+      "description": "Delete a node from the document.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "nodeId": { "type": "string", "description": "Id of the node to delete." }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "move_node",
+      "description": "Move a node to a new absolute position.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "nodeId": { "type": "string" },
+          "x": { "type": "number" },
+          "y": { "type": "number" }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "resize_node",
+      "description": "Resize a node to new dimensions.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "nodeId": { "type": "string" },
+          "width": { "type": "number" },
+          "height": { "type": "number" }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "set_node_properties",
+      "description": "Set one or more Figma node properties (fills, strokes, effects, constraints, etc.).",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "nodeId": { "type": "string" },
+          "properties": { "type": "object", "additionalProperties": true }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "get_node_properties",
+      "description": "Get all Figma node properties for a given node id.",
+      "mutates": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "nodeId": { "type": "string", "description": "Id of the node to inspect." }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "duplicate_node",
+      "description": "Duplicate a node and return the new node id.",
+      "mutates": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "nodeId": { "type": "string", "description": "Id of the node to duplicate." }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "search_nodes",
+      "description": "Search for nodes in the document by name, type, or other criteria.",
+      "mutates": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Text to match against node names." },
+          "nodeType": { "type": "string", "description": "Figma node type to filter by, e.g. 'FRAME', 'TEXT', 'RECTANGLE'." },
+          "pageId": { "type": "string", "description": "Limit search to this page; omit to search all pages." }
+        },
+        "additionalProperties": true
+      }
+    }
+  ]
+}

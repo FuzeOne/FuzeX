@@ -51,16 +51,16 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE: ghcr.io/izzywdev/fuzex-design-frames-service
+  IMAGE: ghcr.io/fuzeone/fuzex-design-frames-service
   # Postgres lifecycle tier (services/design-frames-service/backend/ + db/,
   # docs/postgres-tier.md) — a separate image, same Dockerfile, `postgres-tier`
   # build target. Shared by the postgres-tier Deployment and the db-migrate
   # Job (deploy/helm/fuzex/templates/).
-  IMAGE_POSTGRES_TIER: ghcr.io/izzywdev/fuzex-design-frames-postgres-tier
+  IMAGE_POSTGRES_TIER: ghcr.io/fuzeone/fuzex-design-frames-postgres-tier
   # The Module-Federation remote's nginx-serving-stage image (Dockerfile's
   # `webapp-mfe` build target). Shared by nothing else — its own Deployment +
   # Service (deploy/helm/fuzex/templates/webapp-mfe.yaml).
-  IMAGE_WEBAPP_MFE: ghcr.io/izzywdev/fuzex-webapp-mfe
+  IMAGE_WEBAPP_MFE: ghcr.io/fuzeone/fuzex-webapp-mfe
 
 jobs:
   build-push:
@@ -305,6 +305,10 @@ jobs:
           s, n3 = pat3.subn(lambda m: m.group(1) + f'"{tag}"', s, count=1)
           if n3 != 1:
               raise SystemExit(f"FATAL: could not find the WEBAPP_MFE_IMAGE_TAG line in {path} — refusing to release a half-bumped overlay")
+          # Org move (izzywdev -> FuzeOne): images now publish to ghcr.io/fuzeone.
+          # values-prod.yaml pins the pre-move repository next to the old tag; flip
+          # it in THIS commit so repository and tag never disagree in prod.
+          s = s.replace("repository: ghcr.io/izzywdev/fuzex-", "repository: ghcr.io/fuzeone/fuzex-")
           open(path, "w", encoding="utf-8", newline="\n").write(s)
           print(f"bumped {path} -> {tag} (image.tag + postgresTier.image.tag + webappMfe.image.tag)")
           PY
@@ -407,14 +411,14 @@ jobs:
             {
               echo "### Release incomplete — image pushed, prod tag NOT bumped"
               echo
-              echo "- Image **ghcr.io/izzywdev/fuzex-design-frames-service:${TAG}** was built and pushed to GHCR."
+              echo "- Image **ghcr.io/fuzeone/fuzex-design-frames-service:${TAG}** was built and pushed to GHCR."
               echo "- \`deploy/helm/fuzex/values-prod.yaml\` was bumped to \`${TAG}\` and that commit **is preserved on branch \`${BRANCH}\`** on origin."
               echo "- The tag-bump PR could **not** be opened: $1"
               echo "- Prod stays pinned to the previous tag until a PR from \`${BRANCH}\` into \`master\` is opened and merged."
               echo
               echo "Re-run this job once the API quota resets, or open the PR by hand from \`${BRANCH}\`."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=Release incomplete: image pushed, prod tag NOT bumped::$1 The image ghcr.io/izzywdev/fuzex-design-frames-service:${TAG} WAS built and pushed, and the computed values-prod.yaml bump IS preserved on branch '${BRANCH}' on origin — nothing was lost. But prod is still pinned to the previous tag until a PR from '${BRANCH}' into master is opened and merged. Re-run this job after the quota resets, or open that PR by hand. Durable fix: this fleet funnels every repo's release automation through a single user PAT, so one shared API quota gates all of them; give release automation its own identity (a GitHub App) instead."
+            echo "::error title=Release incomplete: image pushed, prod tag NOT bumped::$1 The image ghcr.io/fuzeone/fuzex-design-frames-service:${TAG} WAS built and pushed, and the computed values-prod.yaml bump IS preserved on branch '${BRANCH}' on origin — nothing was lost. But prod is still pinned to the previous tag until a PR from '${BRANCH}' into master is opened and merged. Re-run this job after the quota resets, or open that PR by hand. Durable fix: this fleet funnels every repo's release automation through a single user PAT, so one shared API quota gates all of them; give release automation its own identity (a GitHub App) instead."
             exit 1
           }
 
@@ -500,7 +504,7 @@ jobs:
 
           PR_BODY="$(cat <<BODY
           Automated GitOps release bump. \`services/design-frames-service\` built and
-          pushed \`ghcr.io/izzywdev/fuzex-design-frames-service:${TAG}\` from
+          pushed \`ghcr.io/fuzeone/fuzex-design-frames-service:${TAG}\` from
           ${{ github.sha }}; Argo syncs \`deploy/helm/fuzex/values-prod.yaml\` once this
           merges.
 

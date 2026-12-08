@@ -8,7 +8,7 @@
 enabled: false
 
 image:
-  repository: ghcr.io/izzywdev/fuzex-design-frames-service
+  repository: ghcr.io/fuzeone/fuzex-design-frames-service
   # Bumped by .github/workflows/release.yml on every push to master; Argo detects
   # the diff and rolls it. Never edit this by hand in the prod overlay.
   tag: "0.1.0"
@@ -126,7 +126,7 @@ webappMfe:
   enabled: true
   replicaCount: 1
   image:
-    repository: ghcr.io/izzywdev/fuzex-webapp-mfe
+    repository: ghcr.io/fuzeone/fuzex-webapp-mfe
     # Bumped by .github/workflows/release.yml on every push to master; Argo
     # detects the diff and rolls it. Never edit this by hand in the prod
     # overlay.
@@ -170,7 +170,7 @@ postgresTier:
     groupId: fuzex-lifecycle-v1
 
   image:
-    repository: ghcr.io/izzywdev/fuzex-design-frames-postgres-tier
+    repository: ghcr.io/fuzeone/fuzex-design-frames-postgres-tier
     # Bumped by .github/workflows/release.yml's postgres-tier build job on
     # every push to master that touches services/design-frames-service/**;
     # Argo detects the diff and rolls it. Never edit this by hand in the prod
