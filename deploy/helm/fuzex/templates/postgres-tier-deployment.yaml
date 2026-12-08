@@ -1,3 +1,6 @@
+{{- if and .Values.enabled .Values.artifactStorage.enabled (not .Values.postgresTier.enabled) }}
+{{- fail "artifactStorage.enabled requires postgresTier.enabled: private artifact bundles are served only by the hosted lifecycle API" }}
+{{- end }}
 {{- if and .Values.enabled .Values.postgresTier.enabled }}
 {{- if not .Values.persistence.enabled }}
 {{- fail "postgresTier.enabled requires persistence.enabled: immutable frame snapshots need durable storage" }}
@@ -100,6 +103,14 @@ spec:
               value: {{ .Values.fuzefront.requiredScope | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.postgresTier.logLevel | quote }}
+            - name: FUZEX_LIFECYCLE_EVENTS_ENABLED
+              value: {{ ternary "true" "false" .Values.postgresTier.lifecycleEvents.enabled | quote }}
+            {{- if .Values.postgresTier.lifecycleEvents.enabled }}
+            - name: KAFKA_BROKERS
+              value: {{ required "postgresTier.lifecycleEvents.brokers is required when lifecycle events are enabled" .Values.postgresTier.lifecycleEvents.brokers | quote }}
+            - name: KAFKA_GROUP_ID
+              value: {{ .Values.postgresTier.lifecycleEvents.groupId | quote }}
+            {{- end }}
             # FuzeInfra publishes the sealed credential into this chart's files/
             # directory; templates/design-frames-db-sealed.yaml applies it.
             # NOT optional: backend/src/lib/db.ts throws on the first query if
@@ -110,6 +121,15 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.postgresTier.databaseSecret.name | quote }}
                   key: {{ .Values.postgresTier.databaseSecret.key | quote }}
+            {{- if .Values.artifactStorage.enabled }}
+            - name: ARTIFACT_STORAGE_CONFIG
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.artifactStorage.secret.name | quote }}
+                  key: {{ .Values.artifactStorage.secret.key | quote }}
+            - name: ARTIFACT_STORAGE_REQUIRED
+              value: "true"
+            {{- end }}
           readinessProbe:
             httpGet: { path: /ready, port: http }
             initialDelaySeconds: 3

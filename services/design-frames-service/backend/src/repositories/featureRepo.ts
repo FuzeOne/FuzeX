@@ -8,6 +8,7 @@
 import { query } from '../lib/db';
 import { mintId, toUuid, fromUuid, type EntityId } from '../lib/identity';
 import { NotFoundError } from '../lib/errors';
+import { ConflictError } from '../lib/errors';
 import type { ReqLogger } from '../lib/logger';
 import * as fileStore from '../lib/fileStore';
 import { buildPage, decodeCursor, type Page, type PageParams } from '../lib/pagination';
@@ -17,6 +18,7 @@ export interface FeatureRow {
   id: string;
   slug: string;
   project_id: string | null;
+  source_repo: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -28,15 +30,53 @@ export async function findFeatureBySlug(slug: string, log: ReqLogger): Promise<F
   return rows[0] ?? null;
 }
 
+/**
+ * Resolve a legacy feature only through an App workspace owned by the verified
+ * FuzeFront organization.  The content store is shared at the process level,
+ * so callers must never use a slug alone as an authorization boundary.
+ * Unassigned pre-tenancy imports are deliberately hidden until an explicit
+ * administrative migration attaches them to an App.
+ */
+export async function requireFeatureOwnedByOrganization(
+  slug: string,
+  organizationId: string,
+  log: ReqLogger,
+): Promise<FeatureRow> {
+  const { rows } = await query<FeatureRow>(
+    `select f.*
+       from design_frames.feature f
+       join design_frames.project p on p.id = f.project_id
+      where f.slug = $1 and p.organization_id = $2`,
+    [slug, organizationId],
+    log,
+  );
+  if (!rows[0]) throw new NotFoundError(`feature '${slug}' not found`);
+  return rows[0];
+}
+
+/** Only return feature slugs attached to an App owned by this organization. */
+export async function listFeatureSlugsByOrganization(organizationId: string, log: ReqLogger): Promise<string[]> {
+  const { rows } = await query<{ slug: string }>(
+    `select f.slug
+       from design_frames.feature f
+       join design_frames.project p on p.id = f.project_id
+      where p.organization_id = $1`,
+    [organizationId],
+    log,
+  );
+  return rows.map((row) => row.slug);
+}
+
 export async function createFeatureRow(
   slug: string,
   projectId: EntityId<'project'> | null,
+  sourceRepo: string | null,
   log: ReqLogger
 ): Promise<FeatureRow> {
   const id = mintId('feature');
   const { rows } = await query<FeatureRow>(
-    `insert into design_frames.feature (id, slug, project_id) values ($1, $2, $3) returning *`,
-    [toUuid(id), slug, projectId ? toUuid(projectId) : null],
+    `insert into design_frames.feature (id, slug, project_id, source_repo) values ($1, $2, $3, $4) returning *`,
+    [toUuid(id), slug, projectId ? toUuid(projectId) : null, sourceRepo],
     log
   );
   return rows[0];
@@ -47,7 +87,7 @@ export async function findOrCreateFeatureBySlug(slug: string, log: ReqLogger): P
   const existing = await findFeatureBySlug(slug, log);
   if (existing) return existing;
   try {
-    return await createFeatureRow(slug, null, log);
+    return await createFeatureRow(slug, null, null, log);
   } catch (err) {
     if ((err as { code?: string }).code === UNIQUE_VIOLATION) {
       const retry = await findFeatureBySlug(slug, log);
@@ -57,6 +97,10 @@ export async function findOrCreateFeatureBySlug(slug: string, log: ReqLogger): P
   }
 }
 
+export async function setFeatureSourceRepo(featureId: string, sourceRepo: string | null, log: ReqLogger): Promise<void> {
+  await query(`update design_frames.feature set source_repo = $2 where id = $1`, [featureId, sourceRepo], log);
+}
+
 export async function requireFeatureRowBySlug(slug: string, log: ReqLogger): Promise<FeatureRow> {
   // A feature is only real if the CONTENT tier says so — the file store is
   // the source of truth for existence (docs/postgres-tier.md two-tier model).
@@ -64,6 +108,25 @@ export async function requireFeatureRowBySlug(slug: string, log: ReqLogger): Pro
     throw new NotFoundError(`feature '${slug}' not found`);
   }
   return findOrCreateFeatureBySlug(slug, log);
+}
+
+/** Attach a feature to the source-derived app workspace once, never silently move it. */
+export async function assignFeatureToProject(
+  featureId: string,
+  projectId: EntityId<'project'>,
+  log: ReqLogger
+): Promise<void> {
+  const { rows } = await query<FeatureRow>(
+    `update design_frames.feature
+     set project_id = $2
+     where id = $1 and (project_id is null or project_id = $2)
+     returning *`,
+    [featureId, toUuid(projectId)],
+    log
+  );
+  if (!rows[0]) {
+    throw new ConflictError('feature is already assigned to a different app workspace');
+  }
 }
 
 export function featureIdWire(row: FeatureRow): EntityId<'feature'> {

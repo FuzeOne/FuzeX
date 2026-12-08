@@ -14,15 +14,23 @@ import * as flowRepo from '../repositories/flowRepo';
 import * as approvalRepo from '../repositories/approvalRepo';
 import * as projectRepo from '../repositories/projectRepo';
 import * as frameRefRepo from '../repositories/frameRefRepo';
-import { ConflictError, ValidationError } from '../lib/errors';
+import { ConflictError, UnauthorizedError, ValidationError } from '../lib/errors';
 import { parsePageParams } from '../lib/pagination';
 import type { LoggedRequest } from '../lib/logger';
-import { authenticatedActor } from '../middleware/auth';
+import { authenticatedActor, authenticatedEventContext, type AuthenticatedRequest } from '../middleware/auth';
+import { canonicalRepositoryRef } from '../lib/repositoryRef';
 
 export const featuresRouter = Router();
 
 function log(req: Request) {
   return (req as LoggedRequest).log!;
+}
+
+function verifiedOrganizationId(req: Request): string {
+  const auth = req as AuthenticatedRequest;
+  const identity = auth.delegatedIdentity ?? auth.machineIdentity;
+  if (!identity?.tenantId) throw new UnauthorizedError('a verified FuzeFront tenant identity is required');
+  return identity.tenantId;
 }
 
 async function latestApprovalsAsProjectionInput(
@@ -47,7 +55,17 @@ async function indexRevision(revision: fileStore.StoreRevision, req: Request) {
   const manifest = revision.manifest as {
     frames?: Array<{ file: string; flow?: string }>;
     build?: { flows?: Array<{ id: string }> };
+    sourceRepo?: unknown;
   };
+  // Manifests carry provenance only. Apps and repository connections are
+  // database-managed, so an import joins a workspace only after that repository
+  // has been explicitly connected through the App API/UI.
+  const sourceRepo = canonicalRepositoryRef(manifest.sourceRepo);
+  await featureRepo.setFeatureSourceRepo(featureRow.id, sourceRepo, log(req));
+  if (sourceRepo) {
+    const projectId = await projectRepo.findProjectByRepository(sourceRepo, log(req));
+    if (projectId) await featureRepo.assignFeatureToProject(featureRow.id, projectId, log(req));
+  }
   const flowIdByKey = new Map<string, string>();
   for (const flowDecl of manifest.build?.flows ?? []) {
     const flowRow = await flowRepo.findOrCreateFlow(featureRow.id, flowDecl.id, log(req));
@@ -67,26 +85,27 @@ function suppliedStamp(body: Record<string, unknown>): string | undefined {
 }
 
 // GET /api/v1/features — byte-compatible with v0.1.0 (unpaginated {features:[...]}).
-featuresRouter.get('/', async (_req, res) => {
-  res.status(200).json({ features: await fileStore.listFeatures() });
+featuresRouter.get('/', async (req, res) => {
+  const owned = new Set(await featureRepo.listFeatureSlugsByOrganization(verifiedOrganizationId(req), log(req)));
+  const features = (await fileStore.listFeatures()).filter((feature) => owned.has(feature.slug));
+  res.status(200).json({ features });
 });
 
-// POST /api/v1/features — extended with optional projectId (a REFERENCE, not identity).
+// POST /api/v1/features — projectId is a tenant-owned reference, not identity.
 featuresRouter.post('/', async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const { slug, name, description, designSystem, entry, sourceRepo, projectId } = body;
   if (!slug || typeof slug !== 'string') throw new ValidationError('slug is required');
 
-  let projectRefId: EntityId<'project'> | null = null;
-  if (projectId !== undefined && projectId !== null) {
-    try {
-      projectRefId = assertRef('project', projectId);
-    } catch {
-      throw new ValidationError('projectId is not a valid project id');
-    }
-    // Existence check — a reference to a project that does not exist is a 404, not a silent orphan.
-    await projectRepo.getProject(projectRefId, log(req));
+  let projectRefId: EntityId<'project'>;
+  try {
+    projectRefId = assertRef('project', projectId);
+  } catch {
+    throw new ValidationError('projectId is required and must be a valid project id');
   }
+  // A feature's content lives in a shared store.  New features therefore
+  // require an App owner and that owner must belong to the verified tenant.
+  await projectRepo.getProject(projectRefId, log(req), verifiedOrganizationId(req));
 
   // openapi.yaml's feature-create body requires ONLY `slug`; `description`
   // is optional. lib/schema.js's validateManifest, however, requires the
@@ -101,7 +120,7 @@ featuresRouter.post('/', async (req, res) => {
     description: (description as string) || resolvedName,
     designSystem: (designSystem as string) || 'fuse-seam (@fuzefront/design-system)',
     entry: (entry as string) || 'index.html',
-    sourceRepo: (sourceRepo as string | null) || null,
+    sourceRepo: canonicalRepositoryRef(sourceRepo),
     frames: [],
     build: { flows: [] },
   };
@@ -113,8 +132,18 @@ featuresRouter.post('/', async (req, res) => {
   }
 
   const feature = await fileStore.createFeature(slug, manifest);
-  await featureRepo.createFeatureRow(slug, projectRefId, log(req));
+  await featureRepo.createFeatureRow(slug, projectRefId, canonicalRepositoryRef(sourceRepo), log(req));
   res.status(201).json({ slug: feature.slug, manifest: feature.manifest });
+});
+
+// Every slug-addressed legacy route is constrained through its owning App.
+// This must be registered before the first `/:slug` route so neither a frame
+// nor an immutable revision can be read or mutated cross-tenant.
+featuresRouter.use('/:slug', async (req, _res, next) => {
+  try {
+    await featureRepo.requireFeatureOwnedByOrganization(req.params.slug, verifiedOrganizationId(req), log(req));
+    next();
+  } catch (error) { next(error); }
 });
 
 // GET /api/v1/features/:slug — manifest + frame contents, with
@@ -124,7 +153,7 @@ featuresRouter.get('/:slug', async (req, res) => {
   const featureRow = await featureRepo.findFeatureBySlug(req.params.slug, log(req));
   const latest = featureRow ? await latestApprovalsAsProjectionInput(featureRow.id, log(req)) : new Map();
   const manifest = projectManifest(feature.manifest, latest, computeStamp(feature));
-  res.status(200).json({ slug: req.params.slug, manifest, frames: Object.fromEntries(feature.frames) });
+  res.status(200).json({ slug: req.params.slug, projectId: featureRow?.project_id ? fromUuid('project', featureRow.project_id) : null, manifest, frames: Object.fromEntries(feature.frames) });
 });
 
 // A complete repository import is one content transaction. CAS prevents two
@@ -280,7 +309,7 @@ featuresRouter.post('/:slug/flows/:flowId/approve', async (req, res) => {
   const decidedAt = new Date();
   const row = await fileStore.withCurrentRevision(slug, contentStamp,
     async (_feature, stamp) => approvalRepo.insertApproval(
-      { flowId: flow.id, decision: 'approve', actorRef, actorType, contentStamp: stamp, reason: null }, log(req)
+      { flowId: flow.id, decision: 'approve', actorRef, actorType, contentStamp: stamp, reason: null }, log(req), authenticatedEventContext(req as AuthenticatedRequest)
     ),
     { flowKey, value: { approved: true, approvedBy: actorRef, approvedAt: decidedAt.toISOString(), rejectionReason: null } }
   );
@@ -314,7 +343,7 @@ featuresRouter.post('/:slug/flows/:flowId/reject', async (req, res) => {
   const reason = body.reason;
   const row = await fileStore.withCurrentRevision(slug, contentStamp,
     async (_feature, stamp) => approvalRepo.insertApproval(
-      { flowId: flow.id, decision: 'reject', actorRef, actorType, contentStamp: stamp, reason }, log(req)
+      { flowId: flow.id, decision: 'reject', actorRef, actorType, contentStamp: stamp, reason }, log(req), authenticatedEventContext(req as AuthenticatedRequest)
     ),
     { flowKey, value: { approved: false, approvedBy: null, approvedAt: null, rejectionReason: reason } }
   );
