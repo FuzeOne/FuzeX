@@ -7,6 +7,41 @@ struck through for history, with the corrected model following.
 **Origin PR (FuzeFront):** see `docs/planning/design-first-ui-pipeline.md` in
 that repo for the pipeline this was ported from.
 
+## Status (2026-12-08): extraction complete on the FuzeX side; supersedes everything below
+
+This record's two earlier models ("FuzeX authors new frames", then "frames stay in the
+owning repo and FuzeX only syncs them") are both historical. What shipped:
+
+- **Adoption, not sync.** `client/design-frames-client.mjs import|import-all` adopts a
+  repository-hosted frame set once, with provenance (`sourceRepo`, `sourceStamp`). After
+  that FuzeX is the system of record for revisions, per-flow decisions and further
+  authoring (see [README.md](../README.md)). The old `sync` loop is gone.
+- **Postgres lifecycle tier** ([postgres-tier.md](./postgres-tier.md)) holds immutable
+  revisions and approval history. It serves `GET /api/v1/features/:slug/stamp`,
+  `.../revisions/:stamp` and `.../flows/:flowId/approvals`, which FuzeFront's hosted
+  review gate reads. Of those three, the file-backed `server.js` serves only `stamp`.
+- **Module-Federation embed exists**: `webapp/` builds the `fuzex` remote
+  (`./DesignFramesApp`, `/apps/fuzex/remoteEntry.js`), served by the `webapp-mfe` pod
+  and mounted same-origin on the portal host (`federatedMount`).
+- **Auth is FuzeFront Security**: writes need a FuzeFront machine token, verified
+  per request; browser writes go through the portal's `/api/v1/fuzex` proxy with
+  delegated tokens.
+
+### What remains, and who owns it
+
+| Item | Owner | State |
+|---|---|---|
+| Sealed `design-frames-db` credential (and the `fuzex_design_frames` DB/role) | FuzeInfra ([infra request](../../../deploy/infra-requests/design-frames-postgres.md)) | Not delivered; `deploy/helm/fuzex/files/secrets/` has no handoff yet, so `postgresTier.enabled` stays `false` in prod |
+| Enable `postgresTier` in `values-prod.yaml` | FuzeX | Blocked on the row above |
+| Consumer switch-over: `.fuze/fuzex-review.json` → `mode: "hosted"`, replace the stale `scripts/design-frames-client.mjs` copy (`sync`) with this client (`import`) | FuzeFront (follow-up PR) | Blocked on the two rows above |
+
+**Consumer base URL.** The direct API mount is `/apps/fuzex/api`. Traefik strips that
+prefix once, so a client that appends `/api/v1/...` needs
+`baseUrl: https://app.fuzefront.com/apps/fuzex/api` (see `deploy/README.md`).
+FuzeFront's runbook `docs/runbooks/fuzex-hosted-review.md` says
+`https://app.fuzefront.com/apps/fuzex`. With that base, requests strip to `/v1/...` and
+return 404, so the follow-up must use the `/api` form.
+
 ## Correction (2026-08-11): frames stay in the owning repo; FuzeX owns lifecycle, not storage
 
 The first pass of this extraction (below) read as "new features author their frames in
