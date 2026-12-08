@@ -52,10 +52,10 @@
 enabled: true
 
 image:
-  tag: "23626f41fb58"
+  tag: "669c6160b930"
   pullPolicy: Always
   # PRE-MOVE PIN: release.yml rewrites ghcr.io/izzywdev/ -> ghcr.io/fuzeone/ in the SAME bump commit as the new tag, so repository and tag flip together.
-  repository: ghcr.io/izzywdev/fuzex-design-frames-service
+  repository: ghcr.io/fuzeone/fuzex-design-frames-service
 
 # No imagePullSecrets. A prior revision of this file referenced a secret named
 # `ghcr-pull` that was never sealed anywhere in this repo (no SealedSecret
@@ -109,10 +109,10 @@ webappMfe:
     # 303e2020069c is the newest tag actually published for this package
     # (2026-09-01T12:37:27Z), and the same release also published
     # fuzex-design-frames-service:303e2020069c.
-    tag: "23626f41fb58"
+    tag: "669c6160b930"
     pullPolicy: Always
     # PRE-MOVE PIN: release.yml rewrites ghcr.io/izzywdev/ -> ghcr.io/fuzeone/ in the SAME bump commit as the new tag, so repository and tag flip together.
-    repository: ghcr.io/izzywdev/fuzex-webapp-mfe
+    repository: ghcr.io/fuzeone/fuzex-webapp-mfe
 
 # =============================================================================
 # postgresTier — Postgres lifecycle tier (services/design-frames-service/backend/
@@ -129,10 +129,10 @@ postgresTier:
   image:
     # POSTGRES_TIER_IMAGE_TAG — bumped by release.yml's postgres-tier build
     # job the same way image.tag above is bumped. DO NOT edit by hand.
-    tag: "23626f41fb58"
+    tag: "669c6160b930"
     pullPolicy: Always
     # PRE-MOVE PIN: release.yml rewrites ghcr.io/izzywdev/ -> ghcr.io/fuzeone/ in the SAME bump commit as the new tag, so repository and tag flip together.
-    repository: ghcr.io/izzywdev/fuzex-design-frames-postgres-tier
+    repository: ghcr.io/fuzeone/fuzex-design-frames-postgres-tier
 
 # Same-origin portal mount. WITHOUT THIS THE APP CANNOT LOAD IN THE PORTAL:
 # federatedMount.enabled defaults to false in values.yaml, so production had no
