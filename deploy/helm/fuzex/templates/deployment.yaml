@@ -119,6 +119,13 @@ spec:
               value: {{ .Values.service.port | quote }}
             - name: DESIGN_FRAMES_DATA_DIR
               value: {{ .Values.persistence.mountPath | quote }}
+            {{- with .Values.otel.endpoint }}
+            # @izzywdev/fuzefront-telemetry exporter target (FuzeInfra's collector).
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: design-frames-service
+            {{- end }}
             # DESIGN_FRAMES_WEBAPP_DIR is gone: this pod no longer serves the
             # Module-Federation remote at all (migrated to the nginx-serving
             # `webapp-mfe` pod, templates/webapp-mfe.yaml) — see server.js's

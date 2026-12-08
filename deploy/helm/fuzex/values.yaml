@@ -251,3 +251,11 @@ federatedMount:
   path: /apps/fuzex
   # Stripped once by Traefik. Generic /api routes belong to the portal.
   apiPath: /apps/fuzex/api
+
+# -- otel: OTLP exporter target for @izzywdev/fuzefront-telemetry in both
+# design-frames-service containers. Unset, the package falls back to its
+# docker-compose default `otel-collector:4317`, which has no DNS in-cluster, so
+# every span export fails silently. Point at FuzeInfra's collector (same value
+# FuzeFront's chart uses) — never at Tempo/Loki directly. Empty disables the env.
+otel:
+  endpoint: "http://fuzeinfra-otel-collector.fuzeinfra:4317"

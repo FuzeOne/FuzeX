@@ -103,6 +103,12 @@ spec:
               value: {{ .Values.fuzefront.requiredScope | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.postgresTier.logLevel | quote }}
+            {{- with .Values.otel.endpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: design-frames-service-pg
+            {{- end }}
             - name: FUZEX_LIFECYCLE_EVENTS_ENABLED
               value: {{ ternary "true" "false" .Values.postgresTier.lifecycleEvents.enabled | quote }}
             {{- if .Values.postgresTier.lifecycleEvents.enabled }}
