@@ -1,4 +1,4 @@
-# fuze:managed template=mcp-maintain.yml baseline=v1 digest=sha256:ad27a4b1e0fdbba37539dc317d767dc784c7e0b13a5948da13a47a8c8bc345a6
+# fuze:managed template=mcp-maintain.yml baseline=v1 digest=sha256:e3cebd171743948f67b0e0b1521f163826da8adf3bcb34c440d09921ec793073
 name: MCP Maintain
 
 # Keeps this repo's Model Context Protocol (MCP) surface current, as part of CI. The
@@ -164,11 +164,16 @@ jobs:
           # on this flag rather than silently landing a reconcile on a head with no CI.
           if [ -n "${APP_TOKEN:-}" ]; then
             tok="$APP_TOKEN"; who="fuze-agent (App installation token)"; ci_capable=true
-          elif [ -n "${BOT_PAT:-}" ]; then
+          # A PAT can outlive its access: GH_RELEASE_PAT minted for izzywdev/* repos returns 403 on
+          # FuzeOne/* after the org move, and checkout then fails the whole job. Prove it can READ this
+          # repo before choosing it; if not, fall through to GITHUB_TOKEN (commit-back then degrades
+          # with the warning below instead of the job failing). The token stays in env, never argv.
+          elif [ -n "${BOT_PAT:-}" ] && GH_TOKEN="$BOT_PAT" gh api "repos/${GITHUB_REPOSITORY}" --silent 2>/dev/null; then
             tok="$BOT_PAT"; who="GH_RELEASE_PAT (bot PAT)"; ci_capable=true
           else
             tok="$GH_DEFAULT"; who="GITHUB_TOKEN"; ci_capable=false
             echo "::warning title=agent-identity::No FUZE_AGENT_APP_* App secrets and no GH_RELEASE_PAT on this repo — the maintainer's commit-back will push as GITHUB_TOKEN, whose head gets NO CI (hardening-convention.md §8). Set the fuze-agent App secrets to fix."
+            if [ -n "${BOT_PAT:-}" ]; then echo "::warning title=agent-identity::GH_RELEASE_PAT is set but cannot read ${GITHUB_REPOSITORY} (expired, revoked, or scoped to the old izzywdev/* owner) — ignored. Replace it or remove it."; fi
           fi
           echo "::add-mask::$tok"
           echo "token=$tok" >> "$GITHUB_OUTPUT"

@@ -1,4 +1,4 @@
-# fuze:managed template=a2a-maintain.yml baseline=v1 digest=sha256:3b4d2279b92a7eb39f9fe193b26b9775fba52743bdaf0216b1915ca00aaf83ab
+# fuze:managed template=a2a-maintain.yml baseline=v1 digest=sha256:657233b60d93832774d0a0941390b0d17926a62b6fc471f414304e81c7272aae
 name: A2A Maintain
 
 # Keeps this repo's agent-to-agent (A2A) surface current, as part of CI. On every PR it
@@ -216,11 +216,16 @@ jobs:
         run: |
           if [ -n "${APP_TOKEN:-}" ]; then
             tok="$APP_TOKEN"; who="fuze-agent (App installation token)"
-          elif [ -n "${BOT_PAT:-}" ]; then
+          # A PAT can outlive its access: GH_RELEASE_PAT minted for izzywdev/* repos returns 403 on
+          # FuzeOne/* after the org move, and checkout then fails the whole job. Prove it can READ this
+          # repo before choosing it; if not, fall through to GITHUB_TOKEN (commit-back then degrades
+          # with the warning below instead of the job failing). The token stays in env, never argv.
+          elif [ -n "${BOT_PAT:-}" ] && GH_TOKEN="$BOT_PAT" gh api "repos/${GITHUB_REPOSITORY}" --silent 2>/dev/null; then
             tok="$BOT_PAT"; who="GH_RELEASE_PAT (bot PAT)"
           else
             tok="$GH_DEFAULT"; who="GITHUB_TOKEN"
             echo "::warning title=agent-identity::No FUZE_AGENT_APP_* App secrets and no GH_RELEASE_PAT on this repo — the maintainer's commit-back will push as GITHUB_TOKEN, whose head gets NO CI (hardening-convention.md §8). Set the fuze-agent App secrets to fix."
+            if [ -n "${BOT_PAT:-}" ]; then echo "::warning title=agent-identity::GH_RELEASE_PAT is set but cannot read ${GITHUB_REPOSITORY} (expired, revoked, or scoped to the old izzywdev/* owner) — ignored. Replace it or remove it."; fi
           fi
           echo "::add-mask::$tok"
           echo "token=$tok" >> "$GITHUB_OUTPUT"
