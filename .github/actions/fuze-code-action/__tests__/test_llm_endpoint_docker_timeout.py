@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The llm-endpoint runner-local fallback must not be able to hang on a docker CLI call.
 
 WHY THIS EXISTS
@@ -114,7 +113,7 @@ class TestDockerRunHangDegrades(unittest.TestCase):
         path = os.path.join(self.bin, name)
         with open(path, "w") as fh:
             fh.write(body)
-        os.chmod(path, 0o755)
+        os.chmod(path, 0o700)
 
     def _env(self):
         step = _resolve_step()
@@ -160,6 +159,7 @@ class TestDockerRunHangDegrades(unittest.TestCase):
             text=True,
             start_new_session=True,
         )
+        out = ""
         try:
             out, _ = proc.communicate(timeout=HANG_GUARD)
         except subprocess.TimeoutExpired:
@@ -173,6 +173,7 @@ class TestDockerRunHangDegrades(unittest.TestCase):
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
+                # The process group can exit between communicate() and cleanup.
                 pass
         elapsed = time.monotonic() - t0
 
