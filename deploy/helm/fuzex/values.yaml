@@ -326,7 +326,7 @@ a2a:
   # tripping that heuristic on a field that names no secret at all.
   tenants:
     - tenant: FuzeX
-      repo: izzywdev/FuzeX
+      repo: FuzeOne/FuzeX
       ref: master
       enabled: true
       entryRole: design-review
