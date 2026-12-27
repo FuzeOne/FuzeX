@@ -51,6 +51,21 @@
 # =============================================================================
 enabled: true
 
+# Keep the design-frames workload on workers; this chart's PVC uses Longhorn,
+# so the pod can attach away from the control-plane nodes.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: fuzeinfra.io/pool
+              operator: In
+              values: [elastic]
+tolerations:
+  - key: fuzeinfra.io/elastic
+    operator: Exists
+    effect: PreferNoSchedule
+
 image:
   tag: "23626f41fb58"
   pullPolicy: Always
