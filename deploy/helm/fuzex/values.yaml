@@ -355,3 +355,8 @@ a2aDeploy:
   #                             for a pod that crash-loops for no visible reason.
   reposGitTokenSecretRef: null
   providerApiKeySecretRef: null
+  # Optional pod scheduling. Set in a values overlay (e.g. values-prod.yaml
+  # under `a2aDeploy.affinity/tolerations`) to co-locate the A2A pod with the
+  # rest of the chart workloads. Null/empty = no constraint (Kubernetes default).
+  affinity: {}
+  tolerations: []
