@@ -51,6 +51,21 @@
 # =============================================================================
 enabled: true
 
+# Keep the design-frames workload on workers; this chart's PVC uses Longhorn,
+# so the pod can attach away from the control-plane nodes.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: fuzeinfra.io/pool
+              operator: In
+              values: [elastic]
+tolerations:
+  - key: fuzeinfra.io/elastic
+    operator: Exists
+    effect: PreferNoSchedule
+
 image:
   tag: "23626f41fb58"
   pullPolicy: Always
@@ -144,3 +159,20 @@ postgresTier:
 federatedMount:
   enabled: true
   host: app.fuzefront.com
+
+# Mirror the top-level affinity/tolerations so the A2A pod also lands on a
+# worker node when a2a.enabled is eventually flipped to true (see values.yaml
+# a2aDeploy comment — it explicitly directs this override here).
+a2aDeploy:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: fuzeinfra.io/pool
+                operator: In
+                values: [elastic]
+  tolerations:
+    - key: fuzeinfra.io/elastic
+      operator: Exists
+      effect: PreferNoSchedule
